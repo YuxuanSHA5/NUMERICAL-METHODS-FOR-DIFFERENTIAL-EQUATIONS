@@ -1,0 +1,205 @@
+function [P,T,bdry] = mesh_generation(h0,plotFlag)
+% MESH_GENERATION
+% DistMesh mesh for rectangle [0,17]x[0,10] with 5 circular holes
+%
+% Output:
+%   P     : Np x 2 node coordinates
+%   T     : Ne x 3 triangle connectivity
+%   bdry  : boundary information
+%
+% Usage:
+%   [P,T,bdry] = mesh_generation();
+%   [P,T,bdry] = mesh_generation(0.15,true);
+
+    if nargin < 1
+        h0 = 0.15;   % quasi-uniform target mesh size
+    end
+    if nargin < 2
+        plotFlag = true;
+    end
+
+    % -------------------------------------------------
+    % Ensure DistMesh is on path
+    % -------------------------------------------------
+    if exist('distmesh2d','file') ~= 2
+        thisDir = fileparts(mfilename('fullpath'));
+        addpath(fullfile(thisDir,'src'));
+        addpath(fullfile(thisDir,'examples'));
+    end
+
+    if exist('distmesh2d','file') ~= 2
+        error(['Cannot find distmesh2d.m. Put this file in DistMesh-main root ', ...
+               'or run startup first.']);
+    end
+
+    % -------------------------------------------------
+    % Geometry
+    % -------------------------------------------------
+    L = 17;
+    H = 10;
+    r = 1;
+
+    centers = [
+         3, 3;
+         3, 7;
+         7, 5;
+        11, 3;
+        11, 7
+    ];
+
+    % Rectangle minus union of 5 circles
+    fd = @(p) ddiff( ...
+        drectangle(p,0,L,0,H), ...
+        dunion( ...
+            dunion( ...
+                dunion( ...
+                    dunion( ...
+                        dcircle(p,centers(1,1),centers(1,2),r), ...
+                        dcircle(p,centers(2,1),centers(2,2),r)), ...
+                    dcircle(p,centers(3,1),centers(3,2),r)), ...
+                dcircle(p,centers(4,1),centers(4,2),r)), ...
+            dcircle(p,centers(5,1),centers(5,2),r)) ...
+        );
+
+    % Quasi-uniform size function
+    fh = @huniform;
+
+    % Bounding box
+    bbox = [0,0; L,H];
+
+    % -------------------------------------------------
+    % Fixed points
+    % -------------------------------------------------
+    pfix = [0,0; L,0; L,H; 0,H];
+
+    % sample each circle boundary
+    nCircle = max(40, ceil(2*pi*r/h0));
+    theta = linspace(0,2*pi,nCircle+1)';
+    theta(end) = [];
+
+    for k = 1:size(centers,1)
+        pts = [centers(k,1)+r*cos(theta), centers(k,2)+r*sin(theta)];
+        pfix = [pfix; pts]; %#ok<AGROW>
+    end
+
+    % remove duplicates robustly
+    pfixr = round(pfix*1e12)/1e12;
+    [~,ia] = unique(pfixr,'rows','stable');
+    pfix = pfix(sort(ia),:);
+
+    % -------------------------------------------------
+    % Generate mesh
+    % -------------------------------------------------
+    [P,T] = distmesh2d(fd,fh,h0,bbox,pfix);
+
+    % -------------------------------------------------
+    % Identify boundaries
+    % -------------------------------------------------
+    bdry = identify_boundaries(P,T,L,H,centers,r,h0);
+
+    % -------------------------------------------------
+    % Plot
+    % -------------------------------------------------
+    if plotFlag
+    figure('Color','w');
+    hold on;
+
+    hMesh = triplot(T,P(:,1),P(:,2),'Color',[0.35 0.35 0.85]);
+    axis equal;
+    xlim([0,L]); ylim([0,H]);
+    title(sprintf('DistMesh for 5-hole domain, h0 = %.3f',h0));
+
+    hInlet  = plot_boundary_edges(P,bdry.inletEdges,[0.85 0.10 0.10],2.0);
+    hOutlet = plot_boundary_edges(P,bdry.outletEdges,[0.10 0.30 0.80],2.0);
+    hTop    = plot_boundary_edges(P,bdry.topEdges,[0.10 0.60 0.10],2.0);
+    hBottom = plot_boundary_edges(P,bdry.bottomEdges,[0.10 0.60 0.10],2.0);
+    hHoles  = plot_boundary_edges(P,bdry.holeEdges,[0.15 0.15 0.15],2.0);
+
+    legend([hMesh,hInlet,hOutlet,hTop,hBottom,hHoles], ...
+           {'mesh','inlet','outlet','top','bottom','holes'}, ...
+           'Location','northeast');
+
+    hold off;
+end
+end
+
+% =========================================================
+% Identify boundaries
+% =========================================================
+function bdry = identify_boundaries(P,T,L,H,centers,r,h0)
+
+    allBdyEdges = find_boundary_edges(T);
+    mid = 0.5*(P(allBdyEdges(:,1),:) + P(allBdyEdges(:,2),:));
+
+    tolLine = max(1e-8, 0.08*h0);
+    tolCirc = max(1e-8, 0.12*h0);
+
+    inletMask  = abs(mid(:,1)-0) < tolLine;
+    outletMask = abs(mid(:,1)-L) < tolLine;
+    bottomMask = abs(mid(:,2)-0) < tolLine;
+    topMask    = abs(mid(:,2)-H) < tolLine;
+
+    holeMask = false(size(allBdyEdges,1),1);
+    holeId   = zeros(size(allBdyEdges,1),1);
+
+    for k = 1:size(centers,1)
+        dk = sqrt((mid(:,1)-centers(k,1)).^2 + (mid(:,2)-centers(k,2)).^2);
+        mk = abs(dk-r) < tolCirc;
+        holeMask = holeMask | mk;
+        holeId(mk) = k;
+    end
+
+    bdry = struct();
+    bdry.allBoundaryEdges = allBdyEdges;
+
+    bdry.inletEdges  = allBdyEdges(inletMask,:);
+    bdry.outletEdges = allBdyEdges(outletMask,:);
+    bdry.topEdges    = allBdyEdges(topMask,:);
+    bdry.bottomEdges = allBdyEdges(bottomMask,:);
+    bdry.holeEdges   = allBdyEdges(holeMask,:);
+
+    bdry.hole1Edges  = allBdyEdges(holeId==1,:);
+    bdry.hole2Edges  = allBdyEdges(holeId==2,:);
+    bdry.hole3Edges  = allBdyEdges(holeId==3,:);
+    bdry.hole4Edges  = allBdyEdges(holeId==4,:);
+    bdry.hole5Edges  = allBdyEdges(holeId==5,:);
+
+    bdry.inletNodes  = unique(bdry.inletEdges(:));
+    bdry.outletNodes = unique(bdry.outletEdges(:));
+    bdry.topNodes    = unique(bdry.topEdges(:));
+    bdry.bottomNodes = unique(bdry.bottomEdges(:));
+    bdry.holeNodes   = unique(bdry.holeEdges(:));
+
+    % Dirichlet nodes for Stokes:
+    % inlet + top + bottom + holes
+    bdry.dirichletNodes = unique([ ...
+        bdry.inletNodes;
+        bdry.topNodes;
+        bdry.bottomNodes;
+        bdry.holeNodes]);
+end
+
+% =========================================================
+% Find boundary edges from triangle list
+% =========================================================
+function bdyEdges = find_boundary_edges(T)
+    edges = [T(:,[1,2]); T(:,[2,3]); T(:,[3,1])];
+    edges = sort(edges,2);
+
+    [uEdges,~,ic] = unique(edges,'rows');
+    counts = accumarray(ic,1);
+
+    bdyEdges = uEdges(counts==1,:);
+end
+
+% =========================================================
+% Plot boundary edges
+% =========================================================
+function plot_boundary_edges(P,E,colorSpec,lw)
+    if isempty(E), return; end
+    for i = 1:size(E,1)
+        x = P(E(i,:),1);
+        y = P(E(i,:),2);
+        plot(x,y,'-','Color',colorSpec,'LineWidth',lw);
+    end
+end
