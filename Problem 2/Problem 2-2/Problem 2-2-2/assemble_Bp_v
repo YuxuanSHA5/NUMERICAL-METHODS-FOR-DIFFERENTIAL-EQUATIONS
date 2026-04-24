@@ -1,0 +1,32 @@
+function B = assemble_Bp_v(P,T,Pb,Tb,gauss,weight,p,coef)
+Np  = size(P,1);
+Npb = size(Pb,1);
+Ne  = size(T,1);
+Ng  = size(gauss,1);
+psi   = basis_function(1,0,0,gauss);
+dphix = basis_function(p,1,0,gauss);
+dphiy = basis_function(p,0,1,gauss);
+Bx = sparse(Np,Npb);
+By = sparse(Np,Npb);
+for ne = 1:Ne
+    x1 = P(T(ne,1),1); y1 = P(T(ne,1),2);
+    x2 = P(T(ne,2),1); y2 = P(T(ne,2),2);
+    x3 = P(T(ne,3),1); y3 = P(T(ne,3),2);
+    detJ = (x2-x1)*(y3-y1) - (x3-x1)*(y2-y1);
+    invJ = [(y3-y1), -(x3-x1); -(y2-y1), (x2-x1)] / detJ;
+    Bx_loc = zeros(3,6); By_loc = zeros(3,6);
+    for i = 1:3
+        for j = 1:6
+            for k = 1:Ng
+                phi_j_dx = invJ(1,1)*dphix(j,k) + invJ(2,1)*dphiy(j,k);
+                phi_j_dy = invJ(1,2)*dphix(j,k) + invJ(2,2)*dphiy(j,k);
+                Bx_loc(i,j) = Bx_loc(i,j) + abs(detJ)*weight(k)*psi(i,k)*phi_j_dx;
+                By_loc(i,j) = By_loc(i,j) + abs(detJ)*weight(k)*psi(i,k)*phi_j_dy;
+            end
+        end
+    end
+    Bx(T(ne,:),Tb(ne,:)) = Bx(T(ne,:),Tb(ne,:)) + Bx_loc;
+    By(T(ne,:),Tb(ne,:)) = By(T(ne,:),Tb(ne,:)) + By_loc;
+end
+B = coef * [Bx, By];
+end
